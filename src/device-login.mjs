@@ -20,7 +20,7 @@ import { spawn } from "node:child_process"
 import crypto from "node:crypto"
 import { mkdtempSync, rmSync } from "node:fs"
 import { createServer } from "node:net"
-import { tmpdir } from "node:os"
+import { hostname, tmpdir } from "node:os"
 import { join } from "node:path"
 
 import { findBrowser } from "./browser-login.mjs"
@@ -65,10 +65,10 @@ function postJson(url, body, timeoutMs = 15_000) {
 /** 发起设备码登录，返回 grant（user_code / device_code / 轮询参数）。 */
 export async function startDeviceGrant({ clientName, installationId } = {}) {
   const body = {
-    client_name: String(clientName || `magpie-alysis-code @ ${process.env.COMPUTERNAME || "host"}`).slice(0, 80),
+    client_name: String(clientName || `magpie-alysis-code @ ${process.env.COMPUTERNAME || hostname() || "host"}`).slice(0, 80),
     installation_id: String(installationId || crypto.randomUUID()),
   }
-  const data = await postJson(`${cloudApi()}/device-code`, body)
+  const data = await postJson(`${cloudApi()}/device-code`, body, 8_000)
   const deviceCode = String(data.device_code || "").trim()
   const userCode = String(data.user_code || "").trim()
   if (!deviceCode || !userCode) throw new Error("设备码服务没有返回 device_code / user_code")

@@ -1,6 +1,6 @@
 {
   "name": "magpie-alysis-code",
-  "version": "0.1.16",
+  "version": "0.1.17",
   "description": "magpie / OpenCode provider plugin for Alysis Code: its free-tier DeepSeek V4.1 Flash, GLM 5.3 Flash, GPT-6 Luna and Claude Haiku models, straight from the Alysis upstream gateway with the account's own key — no paid plan, no API key to paste, no local proxy to run.",
   "type": "module",
   "main": "./index.mjs",

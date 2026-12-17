@@ -3,6 +3,16 @@
 > 每个版本一节，**一条一行**，说用户能感知的变化。
 > 格式与规矩见 [UPDATING.md](./UPDATING.md)。
 
+## 0.1.17 — 2026-12-17
+
+**服务器 / 无桌面环境可用的登录方式**
+
+- 新增「设备码登录 · 无需浏览器」：`authorize` 直接返回带 `user_code` 的 `https://alysiscode.com/activate?code=…` 批准链接，用户在任何一台设备的浏览器里登录并批准，插件 `callback` 轮询 `device-token` 拿 `slk_` key；不需要 Chromium、不弹窗，适合无桌面的 Linux 服务器
+- 新增「粘贴 Alysis 网关 key」（`type: "api"`）：把已有的 `slk_…` 粘贴保存；`loader` / `models` / `usage` / `fetch` 统一用 `keyOf(auth)` 兼容 oauth 的 `access` 与 api 的 `key` 两种字段
+- 修复本机登录态读取只覆盖 Windows 路径的问题：补上 Linux（`$XDG_CONFIG_HOME/alysis`、`~/.local/share/alysis`）、macOS（`~/Library/Application Support/alysis`）的 `credentials.json`，新增 `ALYSIS_GATEWAY_KEY` 环境变量与 `ALYSIS_CREDENTIALS_FILE` 显式路径（容器 / systemd 用）
+- 隔离浏览器登录的报错会提示改用设备码或粘贴 key；Linux 浏览器候选补上 `/usr/bin/google-chrome`、`chromium`、`chromium-browser`、`/snap/bin/chromium` 等系统路径
+- 设备码请求超时从 15 秒收到 8 秒；`client_name` 在 Linux 上用真实主机名
+
 ## 0.1.16 — 2026-11-17
 
 **文档与报错文案：删掉「必须先跑 alysis2api」的残留说法**

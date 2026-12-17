@@ -122,6 +122,15 @@ export function browserCandidates({ platform = process.platform, env = process.e
     ["Brave", join(h, ".config/BraveSoftware/Brave-Browser/brave")],
     ["Vivaldi", join(h, ".config/vivaldi/vivaldi")],
     ["Edge", join(h, ".config/microsoft-edge/msedge")],
+    // 系统包 / 服务器上常见的安装位置（findBrowser 会按 existsSync 过滤）
+    ["Chrome", "/usr/bin/google-chrome"],
+    ["Chrome", "/usr/bin/google-chrome-stable"],
+    ["Chromium", "/usr/bin/chromium"],
+    ["Chromium", "/usr/bin/chromium-browser"],
+    ["Chromium", "/snap/bin/chromium"],
+    ["Edge", "/usr/bin/microsoft-edge"],
+    ["Edge", "/usr/bin/microsoft-edge-stable"],
+    ["Brave", "/usr/bin/brave-browser"],
   ].map(([name, path]) => ({ name, path }))
 }
 

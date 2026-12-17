@@ -147,34 +147,66 @@ function npmFor(id) {
 // 和 ima / magicrew 插件的做法一致：桌面客户端已经登录过，插件直接读它的凭证，
 // 不让用户粘贴任何东西。只读，不写客户端目录。
 
+const SLK_RE = /^slk_[A-Za-z0-9_-]{8,}$/
+
+function validSlk(v) {
+  return typeof v === "string" && SLK_RE.test(v.trim()) ? v.trim() : ""
+}
+
 function localCredentialCandidates() {
-  const local = process.env.LOCALAPPDATA || path.join(os.homedir(), "AppData", "Local")
-  const roaming = process.env.APPDATA || path.join(os.homedir(), "AppData", "Roaming")
+  const home = os.homedir()
+  const local = process.env.LOCALAPPDATA || path.join(home, "AppData", "Local")
+  const roaming = process.env.APPDATA || path.join(home, "AppData", "Roaming")
+  // Alysis CLI 用 platformdirs：Linux 是 $XDG_CONFIG_HOME/alysis，macOS 是
+  // ~/Library/Application Support/alysis，Windows 是 %APPDATA%\alysis。
+  const xdg = process.env.XDG_CONFIG_HOME || path.join(home, ".config")
   const out = []
+  // 显式覆盖：服务器 / 容器里 magpie 的 HOME 可能不是运行 `alysis login` 的那个用户。
+  if (process.env.ALYSIS_CREDENTIALS_FILE) out.push(process.env.ALYSIS_CREDENTIALS_FILE)
   if (process.env.ALYSIS_CONFIG_DIR) {
     out.push(path.join(process.env.ALYSIS_CONFIG_DIR, "credentials.json"))
   }
+  // Linux（服务器无桌面时最常用）
+  out.push(path.join(xdg, "alysis", "credentials.json"))
+  out.push(path.join(home, ".local", "share", "alysis", "credentials.json"))
+  // macOS
+  out.push(path.join(home, "Library", "Application Support", "alysis", "credentials.json"))
+  // Windows 客户端 / CLI
   out.push(path.join(local, "alysis", "alysis", "credentials.json"))
   out.push(path.join(local, "alysis-code", "credentials.json"))
   out.push(path.join(roaming, "Alysis Code", "credentials.json"))
-  out.push(path.join(os.homedir(), ".alysis", "credentials.json"))
+  out.push(path.join(roaming, "alysis", "credentials.json"))
+  out.push(path.join(home, ".alysis", "credentials.json"))
   return out
 }
 
 /** @returns {{ key: string, file: string } | null} */
 function readLocalAlysisKey() {
+  // 环境变量优先：systemd / Docker 里不方便挂配置目录时，直接给 key。
+  const fromEnv = validSlk(process.env.ALYSIS_GATEWAY_KEY)
+  if (fromEnv) return { key: fromEnv, file: "env:ALYSIS_GATEWAY_KEY" }
   for (const file of localCredentialCandidates()) {
     try {
       const data = JSON.parse(fs.readFileSync(file, "utf8").replace(/^\uFEFF/, ""))
-      const key = data?.profile_keys?.alysis
-      if (typeof key === "string" && /^slk_[A-Za-z0-9_-]{8,}$/.test(key.trim())) {
-        return { key: key.trim(), file }
-      }
+      const key = validSlk(data?.profile_keys?.alysis)
+      if (key) return { key, file }
     } catch {
       // 文件不存在 / 不是 JSON：继续找下一个候选
     }
   }
   return null
+}
+
+/**
+ * 凭据里的网关 key。
+ * oauth 账号存的是 { type:"oauth", access, refresh }；粘贴 key 的 api 账号
+ * 存的是 { type:"api", key } —— 两条登录路的字段名不同，这里统一取。
+ */
+function keyOf(auth) {
+  if (!auth) return ""
+  if (typeof auth.access === "string" && auth.access.trim()) return auth.access.trim()
+  if (typeof auth.key === "string" && auth.key.trim()) return auth.key.trim()
+  return ""
 }
 
 function fingerprint(key) {
@@ -325,7 +357,55 @@ export const AlysisAuthPlugin = async (_ctx, _options) => {
         },
       },
 
-      // 备选：隔离浏览器 + 设备码（本机 Alysis Code 没登录时用）。
+      // 服务器 / 无浏览器环境：设备码 + 在任意设备上手动批准。
+      // 不依赖本机客户端、不依赖 Chromium，也不弹窗口 —— 全程只有 HTTP。
+      // 只有这一个 POST 在 authorize 里完成（拿到 user_code 才能把批准链接放进
+      // url/instructions 给用户看）；等用户批准仍然在 callback 里。
+      {
+        type: "oauth",
+        label: `设备码登录 · 无需浏览器（${PROVIDER_NAME}）`,
+
+        async authorize(_inputs, { signal } = {}) {
+          let grant
+          try {
+            grant = await startDeviceGrant()
+          } catch (e) {
+            return { type: "failed", error: `设备码服务暂不可用：${e?.message ?? e}` }
+          }
+          if (signal?.aborted) return { type: "failed", error: "登录已取消" }
+          const activate = approvalUrl(grant.userCode)
+          const minutes = Math.max(1, Math.round((Number(grant.expiresInS) || 900) / 60))
+          return {
+            url: activate,
+            opened: true, // 服务器上没有浏览器：不要让 magpie 尝试打开
+            method: "auto",
+            instructions:
+              `在手机或另一台电脑的浏览器打开 ${activate}（还没登录就先用免费账号登录）。` +
+              `确认页面上的设备码是 ${grant.userCode} 后点批准。批准后这里会自动完成，不需要回来粘贴任何东西。` +
+              `设备码约 ${minutes} 分钟内有效。`,
+            async callback(_code, { signal: sig } = {}) {
+              try {
+                const key = await pollForKey(grant, { signal: sig })
+                if (!/^slk_/.test(key)) {
+                  return { type: "failed", error: "服务端返回的 key 不是 slk_ 开头，拒绝保存" }
+                }
+                return {
+                  type: "success",
+                  access: key,
+                  refresh: key,
+                  expires: Date.now() + 365 * 24 * 3600 * 1000,
+                  accountId: await resolveAccountId(key),
+                  uid: fingerprint(key),
+                }
+              } catch (e) {
+                return { type: "failed", error: `设备码登录失败：${e?.message ?? e}` }
+              }
+            },
+          }
+        },
+      },
+
+      // 备选：隔离浏览器 + 设备码（本机 Alysis Code 没登录、且本机有桌面浏览器时用）。
       // 绝不用默认浏览器：设备码由插件发起，批准页在一个一次性的 Chromium
       // user-data-dir 里打开，关闭后整个 profile 删掉。
       {
@@ -341,7 +421,7 @@ export const AlysisAuthPlugin = async (_ctx, _options) => {
               "会打开一个一次性的隔离浏览器窗口（独立配置，不会复用默认浏览器里的登录态），并自动切到注册页。请在窗口里完成注册/登录，插件会自动填好设备码；窗口关闭后自动完成。请不要用「重新打开」——那条会用默认浏览器。",
             method: "auto",
 
-            async callback() {
+            async callback(_code, { signal } = {}) {
               let win = null
               try {
                 const grant = await startDeviceGrant()
@@ -390,7 +470,7 @@ export const AlysisAuthPlugin = async (_ctx, _options) => {
                     return state === "done" ? "done" : "wait"
                   },
                 })
-                const key = await pollForKey(grant)
+                const key = await pollForKey(grant, { signal })
                 if (!/^slk_/.test(key)) {
                   return { type: "failed", error: "服务端返回的 key 不是 slk_ 开头，拒绝保存" }
                 }
@@ -403,7 +483,10 @@ export const AlysisAuthPlugin = async (_ctx, _options) => {
                   uid: fingerprint(key),
                 }
               } catch (e) {
-                return { type: "failed", error: `隔离浏览器登录失败：${e?.message ?? e}` }
+                const hint = /Chromium/i.test(String(e?.message ?? ""))
+                  ? "（服务器没有桌面浏览器时请改用「设备码登录 · 无需浏览器」或粘贴网关 key）"
+                  : ""
+                return { type: "failed", error: `隔离浏览器登录失败：${e?.message ?? e}${hint}` }
               } finally {
                 win?.close()
               }
@@ -412,14 +495,15 @@ export const AlysisAuthPlugin = async (_ctx, _options) => {
         },
       },
 
-      // API key 方式（可选）
-      // {
-      //   type: "api",
-      //   label: `${PROVIDER_NAME} API key`,
-      //   placeholder: "xxx-...",
-      //   // 没有 authorize → 原样保存 { type: "api", key }
-      //   // 有 authorize(inputs) → 返回 { type: "success", key }
-      // },
+      // 无浏览器、也没有本机客户端（或不想在服务器上跑 `alysis login`）时：
+      // 从任意一个已有 slk_ key 的地方复制过来粘贴，原样保存为 { type:"api", key }。
+      // ⚠ type "api" 没有格式校验（GUIDE 第 4 节）：loader / models / usage 用 keyOf()
+      //   统一兼容 access 与 key 两种字段。
+      {
+        type: "api",
+        label: `粘贴 Alysis 网关 key（${PROVIDER_NAME}）`,
+        placeholder: "slk_…",
+      },
     ],
 
     // ═══ ③ 续期 ═══════════════════════════════════════════════════
@@ -439,7 +523,7 @@ export const AlysisAuthPlugin = async (_ctx, _options) => {
       // Alysis 的 slk_ key 长期有效、不轮换；真正会过期的是上游的账号会话，
       // 这里保留续期闸，但只做「合并」语义的空续期：
       // 返回 undefined = 不续期，原有 access/refresh/expires 全部保留。
-      if (!auth?.access) return undefined
+      if (!keyOf(auth)) return undefined
       await refreshLock.run(`${PROVIDER}\n${auth.refresh}`, async () => undefined)
       return undefined
     },
@@ -467,7 +551,7 @@ export const AlysisAuthPlugin = async (_ctx, _options) => {
       return {
         baseURL: BASE,
         // 每个账号用自己的 slk_ key 直连上游；magpie 按 SDK 自动加 Authorization / x-api-key。
-        apiKey: auth.access || "sk-local",
+        apiKey: keyOf(auth) || "sk-local",
         headers: {
           // 官方客户端 UA（唯一常量）。别写 `alysis-magpie/<版本>`：那个形态会被上游
           // 网关判成第三方客户端，回 403 TM.00000001。
@@ -485,7 +569,7 @@ export const AlysisAuthPlugin = async (_ctx, _options) => {
           // 合并请求头：先取进来的，再被我们的覆盖
           const incoming = new Headers(init?.headers ?? req?.headers ?? {})
           const headers = {
-            authorization: `Bearer ${fresh.access || "sk-local"}`,
+            authorization: `Bearer ${keyOf(fresh) || "sk-local"}`,
             "content-type": "application/json",
             // ⚠ 必须显式带 UA：不带就透传宿主的 `magpie/<version>`，那个形态会被上游
             // 判成第三方客户端（403 TM.00000001）。宿主传来的 UA 一律丢弃（见下面的跳过名单）。
@@ -551,7 +635,7 @@ export const AlysisAuthPlugin = async (_ctx, _options) => {
       if (!auth) return { error: "未登录", windows: [] }
 
       // 只缓存有凭据身份的账号；匿名调用本来就不会打到上游。
-      const usageKey = auth.uid ?? auth.accountId ?? auth.refresh ?? auth.access ?? auth.key
+      const usageKey = auth.uid ?? auth.accountId ?? auth.refresh ?? keyOf(auth) ?? auth.key
       if (!usageKey) return { error: "未登录", windows: [] }
 
       let u
@@ -668,7 +752,7 @@ export const AlysisAuthPlugin = async (_ctx, _options) => {
 
     async models(provider, { auth } = {}) {
       const fallback = staticModels()
-      if (!auth || auth.type !== "oauth") return fallback
+      if (!auth || !keyOf(auth)) return fallback
 
       try {
         // 不写死模型：模型列表每账号直连上游 /models 自动发现。
@@ -760,7 +844,7 @@ export const AlysisAuthPlugin = async (_ctx, _options) => {
 async function fetchUsage(auth) {
   // 每账号直连 account-status：额度属于 key 自己，不经过本机反代（那会用池里的号串账）。
   const res = await fetch(`${CLOUD_API}/account-status`, {
-    headers: { authorization: `Bearer ${auth.access || ""}`, "user-agent": USER_AGENT },
+    headers: { authorization: `Bearer ${keyOf(auth)}`, "user-agent": USER_AGENT },
     signal: AbortSignal.timeout(12_000),
   })
   if (!res.ok) throw new Error(`account-status HTTP ${res.status}`)
@@ -803,7 +887,7 @@ async function fetchUsage(auth) {
  */
 async function fetchLiveModels(auth) {
   const res = await fetch(`${BASE}/models`, {
-    headers: { authorization: `Bearer ${auth.access || ""}`, "user-agent": USER_AGENT },
+    headers: { authorization: `Bearer ${keyOf(auth)}`, "user-agent": USER_AGENT },
     signal: AbortSignal.timeout(12_000),
   })
   if (res.status === 401) throw new Error("401 登录已失效")

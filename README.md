@@ -30,7 +30,7 @@
 
 ## 安装
 
-前置只有一件事：**在 Alysis Code 桌面端登录**（免费账号即可）。
+前置只有一件事：**在 Alysis Code 登录一次**（免费账号即可）——本机桌面端/CLI，或者在服务器上用下面的「设备码登录 · 无需浏览器」。
 
 插件自己直连 Alysis 上游网关（每个账号用自己的 `slk_` key），**不需要 alysis2api、也不需要任何本地反代或中间进程**。装好就能用；机器上碰巧还开着一个本地反代也没有影响，它不会被用到。
 
@@ -48,8 +48,10 @@ magpie plugin add github:MYCF711/magpie-alysis-auth
 
 | 方式 | 做什么 | 打开浏览器？ |
 | --- | --- | --- |
-| **使用本机 Alysis Code 登录态**（默认） | 读 `%LOCALAPPDATA%\alysis\alysis\credentials.json` 里的 `slk_` key | 不打开 |
+| **使用本机 Alysis Code 登录态**（默认） | 读本机 Alysis Code 的 `credentials.json` 里的 `slk_` key（Windows 客户端、macOS/Linux CLI 的 XDG 配置目录、`ALYSIS_GATEWAY_KEY` 环境变量都认） | 不打开 |
+| **设备码登录 · 无需浏览器**（服务器推荐） | 面板给出带设备码的批准链接，在手机/另一台电脑打开并批准，插件轮询拿 key | 不打开，不需要任何浏览器/桌面环境 |
 | **在隔离浏览器里登录**（备选） | 设备码 + 一次性 Chromium `user-data-dir` 打开 `/activate`，批准后拿 key，窗口关闭即删 profile | 只开隔离窗口，不复用日常浏览器的登录态 |
+| **粘贴 Alysis 网关 key** | 把已有的 `slk_…` key 直接粘贴保存 | 不打开 |
 
 ### 浏览器隔离
 
@@ -74,7 +76,7 @@ magpie plugin list
 先确认这个账号登录成功（供应商那一行显示 signed in；没登录时插件退回内置的静态模型）。登录靠读本机 Alysis Code 的登录态，桌面端没登录就会是空的。
 
 **登录点了没反应？**
-默认方式不弹浏览器，它读的是本机 Alysis Code 的登录态。确认 Alysis Code 已经登录（`alysis whoami` 能显示账号），再点一次。本机客户端没登录时，改用「在隔离浏览器里登录」。
+默认方式不弹浏览器，它读的是本机 Alysis Code 的登录态。确认 Alysis Code 已经登录（`alysis whoami` 能显示账号），再点一次。服务器没有桌面客户端/浏览器时，用「设备码登录 · 无需浏览器」；也已经登录过 `alysis` CLI 的服务器，凭证在 `~/.config/alysis/credentials.json`（或给 magpie 进程设 `ALYSIS_GATEWAY_KEY=slk_…`）。
 
 **某个模型报 `model_not_allowed` / `Unknown hosted model`？**
 这个模型不在你账号的可用目录里（免费层没有 DeepSeek V4 Pro）。换 `deepseek-flash` 或 `glm-5.3-flash`。
