@@ -60,6 +60,7 @@ import { usage as buildUsage, usageWindow } from "./src/quota.mjs"
 import { USER_AGENT } from "./src/context.mjs"
 import { createRefreshLock } from "./src/refresh-lock.mjs"
 import { createUsageCache } from "./src/usage-cache.mjs"
+import { rewriteJsonBody, forceFiveMinuteCache } from "./src/request-rewrite.mjs"
 import { startDeviceGrant, approvalUrl, pollForKey, openIsolatedBrowser } from "./src/device-login.mjs"
 
 // ── 配置 ──────────────────────────────────────────────────────────────
@@ -585,7 +586,15 @@ export const AlysisAuthPlugin = async (_ctx, _options) => {
           let body = init?.body
           if (body === undefined && req) body = await req.text()
 
-          // 不读流、不改 body：429 与限流原样交给 magpie 的账号路由处理。
+          // Anthropic Messages 的 cache_control 只允许 5 分钟：客户端带 ttl:"1h"
+          // 会被网关 400（"Hosted Sonnet supports only five-minute ephemeral caching."）。
+          // 改过 body 后不能带旧的 content-length —— 上面的 headers 跳过名单已过滤
+          // incoming 的 content-length，fetch 会按新 body 重算。
+          if (typeof body === "string" && body.includes("cache_control")) {
+            body = rewriteJsonBody(body, [forceFiveMinuteCache], { fastRe: /cache_control/ })
+          }
+
+          // 不改流、不预读响应：429 与限流原样交给 magpie 的账号路由处理。
           try {
             return await fetch(url, {
               method: init?.method ?? "POST",

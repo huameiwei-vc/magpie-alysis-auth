@@ -12,6 +12,7 @@ import {
   clampMaxTokens,
   stripModelPrefix,
   stripHopHeaders,
+  forceFiveMinuteCache,
 } from "../src/request-rewrite.mjs"
 
 test("没有命中关键字时返回原字符串引用；坏 JSON 也原样返回", () => {
@@ -122,6 +123,32 @@ test("fastRe:null 时允许自定义字段的 transform", () => {
     return true
   }], { fastRe: null })
   assert.deepEqual(JSON.parse(out), { custom: 2 })
+})
+
+test("forceFiveMinuteCache：递归去掉 cache_control.ttl 非 5m 的值，其余原样", () => {
+  const raw = JSON.stringify({
+    model: "claude-haiku-5-5",
+    system: [{ type: "text", text: "sys", cache_control: { type: "ephemeral", ttl: "1h" } }],
+    messages: [
+      {
+        role: "user",
+        content: [
+          { type: "text", text: "hi", cache_control: { type: "ephemeral", ttl: "5m" } },
+          { type: "text", text: "again", cache_control: { type: "ephemeral", ttl: "1h", scope: "x" } },
+        ],
+      },
+    ],
+    tools: [{ name: "t", input_schema: {}, cache_control: { type: "ephemeral", ttl: "1h" } }],
+  })
+  const out = JSON.parse(rewriteJsonBody(raw, [forceFiveMinuteCache], { fastRe: /cache_control/ }))
+  assert.equal(out.system[0].cache_control.ttl, undefined)
+  assert.equal(out.messages[0].content[0].cache_control.ttl, "5m", "5m 原样保留")
+  assert.equal(out.messages[0].content[1].cache_control.ttl, undefined)
+  assert.equal(out.messages[0].content[1].cache_control.scope, "x", "其它字段保留")
+  assert.equal(out.tools[0].cache_control.ttl, undefined)
+  // 没有 cache_control 的 ttl 字段不该被误删
+  const other = rewriteJsonBody('{"model":"m","ttl":"1h"}', [forceFiveMinuteCache], { fastRe: /cache_control/ })
+  assert.equal(other, '{"model":"m","ttl":"1h"}')
 })
 
 test("参数校验：非法 transforms / min / 前缀都抛", () => {

@@ -3,6 +3,14 @@
 > 每个版本一节，**一条一行**，说用户能感知的变化。
 > 格式与规矩见 [UPDATING.md](./UPDATING.md)。
 
+## 0.1.18 — 2026-12-17
+
+**Claude 请求的 1 小时缓存 TTL 降为 5 分钟**
+
+- 上游托管 Claude 只接受 5 分钟 ephemeral 缓存：客户端在 Anthropic Messages 的 `cache_control` 里带 `ttl: "1h"` 会被网关 400 拒绝（`Hosted Sonnet supports only five-minute ephemeral caching.`）
+- `loader.fetch` 在转发前递归去掉所有 `cache_control` 上非 `"5m"` 的 `ttl`（删掉即默认 5 分钟），`"5m"` 与其它字段原样保留
+- 新增 `src/request-rewrite.mjs` 的 `forceFiveMinuteCache` 变换与对应测试（含 loader 层转发测试）
+
 ## 0.1.17 — 2026-12-17
 
 **服务器 / 无桌面环境可用的登录方式**

@@ -122,6 +122,34 @@ export function stripHopHeaders(input) {
   throw new TypeError("stripHopHeaders: 需要 Headers、Response 或带 headers 的对象")
 }
 
+/**
+ * 托管 Claude 只支持 5 分钟 ephemeral 缓存：Anthropic `cache_control` 里的
+ * `ttl: "1h"` 会被上游网关 400 拒绝（"Hosted Sonnet supports only five-minute
+ * ephemeral caching."）。递归去掉所有 `cache_control` 上非 `"5m"` 的 `ttl`
+ * （删掉即恢复默认 5 分钟）；`"5m"` 与其它字段原样保留。
+ */
+export function forceFiveMinuteCache(body) {
+  if (!body || typeof body !== "object") return false
+  let changed = false
+  const visit = (node) => {
+    if (!node || typeof node !== "object") return
+    if (Array.isArray(node)) {
+      for (const item of node) visit(item)
+      return
+    }
+    const cc = node.cache_control
+    if (cc && typeof cc === "object" && !Array.isArray(cc)) {
+      if (cc.ttl !== undefined && cc.ttl !== "5m") {
+        delete cc.ttl
+        changed = true
+      }
+    }
+    for (const value of Object.values(node)) visit(value)
+  }
+  visit(body)
+  return changed
+}
+
 /** 常用组合：补 usage + 抬 max_tokens；不碰模型名和工具 schema。 */
 export function rewriteRequest(raw, { minTokens = 512 } = {}) {
   return rewriteJsonBody(raw, [ensureStreamUsage, clampMaxTokens(minTokens)])

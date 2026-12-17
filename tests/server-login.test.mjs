@@ -160,6 +160,34 @@ test("type:api 账号（auth.key）能被 loader / fetch 使用", async () => {
   }
 })
 
+test("loader fetch：Anthropic cache_control 的 1h ttl 被降到默认 5 分钟再发上游", async () => {
+  let forwarded = null
+  const restore = stubFetch(async (url, init) => {
+    forwarded = { url: String(url), body: JSON.parse(String(init.body)), headers: init.headers }
+    return jsonResponse({ ok: true })
+  })
+  try {
+    const plugin = await AlysisAuthPlugin({ client: {} })
+    const out = await plugin.auth.loader(async () => ({ type: "oauth", access: KEY }), { id: "alysis" })
+    const body = JSON.stringify({
+      model: "claude-haiku-5-5",
+      max_tokens: 8,
+      system: [{ type: "text", text: "sys", cache_control: { type: "ephemeral", ttl: "1h" } }],
+      messages: [{ role: "user", content: [{ type: "text", text: "hi", cache_control: { type: "ephemeral", ttl: "5m" } }] }],
+    })
+    await out.fetch("https://example.test/v1/messages", {
+      method: "POST",
+      headers: { "content-type": "application/json", "content-length": String(body.length) },
+      body,
+    })
+    assert.equal(forwarded.body.system[0].cache_control.ttl, undefined)
+    assert.equal(forwarded.body.messages[0].content[0].cache_control.ttl, "5m")
+    assert.equal(forwarded.headers["content-length"], undefined, "旧 content-length 不能带上")
+  } finally {
+    restore()
+  }
+})
+
 test("type:api 账号也会走上游 /models 目录（而不是直接退回静态表）", async () => {
   const restore = stubFetch(async () =>
     jsonResponse({ object: "list", data: [{ id: "deepseek-flash", name: "DeepSeek", context_length: 1000000, supports_vision: true }] }),
